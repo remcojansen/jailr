@@ -180,6 +180,10 @@ grep -Fq "exec copilot" "${SSH_CAPTURE}" || fail "remote command did not exec co
     fail "Hunk tunnel should be disabled by default"
 pass "launcher always connects in over ssh to run copilot"
 
+grep -Fq "export COPILOT_SKILLS_DIRS=/usr/local/bin/skills" "${SSH_CAPTURE}" ||
+    fail "copilot did not receive the canonical bundled-skill directory"
+pass "copilot registers the canonical bundled-skill directory"
+
 rm -f "${SSH_CAPTURE}" "${CAPTURE}"
 
 mkdir -p "${TEST_DIR}/home/.config/opencode"

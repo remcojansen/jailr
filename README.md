@@ -377,8 +377,9 @@ to change it.
 
 If the host has a `~/.agents/skills` directory, it is bind-mounted read-only
 at the same path in the container. This hides any skills stored at that path
-in the container's state volume. The bundled Hunk skill remains separate in
-`~/.copilot/skills`.
+in the container's state volume. The bundled Hunk skills remain available
+from `/usr/local/bin/skills` through each agent's skill-directory
+configuration, so this mount cannot hide them.
 
 `config.json` is different: the CLI writes to it at runtime (e.g. to
 remember per-directory trust approvals), so it can't simply be bind-mounted
@@ -462,18 +463,22 @@ CLI talks to. The container only needs the `hunk` CLI **client** (already
 installed in the image) plus network reachability to that host daemon,
 which the launcher sets up when `--hunk-agent` is enabled.
 This integration is opt-in: run the launcher with `--hunk-agent` when you want
-Copilot to inspect, navigate, or comment on a live host-side Hunk session.
-The Hunk review skill (`hunk skill path`) is pre-loaded into every session
-(`~/.copilot/skills/hunk-review`), so Copilot already knows the `hunk
-session ...` commands and doesn't need to be told to load it.
+the agent to inspect, navigate, or comment on a live host-side Hunk session.
+The bundled Hunk skills are available to both agents from
+`/usr/local/bin/skills`. OpenCode registers this directory in
+`/etc/opencode/opencode.json`; Copilot receives it through
+`COPILOT_SKILLS_DIRS`. This includes `hunk-review` and `hunk-extensions`, and
+future skills added to the Hunk bundle are included on the next image build. The
+`hunk-review` skill gives the agent the `hunk session ...` commands without
+needing to be told where they are defined.
 
 To use it:
 
 1. On the host, open a review: `hunk diff` (or `hunk show`, etc.) from the
    same repo root you're mounting into the container via `--mount`.
-1. Start Copilot with `--hunk-agent`:
+1. Start your chosen agent with `--hunk-agent`:
    `jailr -m /path/to/repo --hunk-agent`.
-1. Ask Copilot to review the live session (e.g. "review the Hunk session
+1. Ask the agent to review the live session (e.g. "review the Hunk session
    for this repo") — it will use `hunk session ...` commands to
    navigate/comment, as described in
    [Hunk's agent workflow docs](https://github.com/modem-dev/hunk/blob/main/docs/agent-workflows.md).
