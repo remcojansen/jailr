@@ -471,6 +471,8 @@ fi
 # with "permission denied" against a read-only bind mount).
 COPILOT_FLAGS=()
 if [ "${AGENT}" = "copilot" ]; then
+    # Register the canonical bundled-skill directory without writing to home.
+    REMOTE_ENV_VARS+=("COPILOT_SKILLS_DIRS=/usr/local/bin/skills")
     if [ -f "${HOME}/.copilot/config.json" ]; then
         COPILOT_FLAGS+=(-v "${HOME}/.copilot/config.json:/home/copilot/.copilot-config-seed.json:ro")
     fi

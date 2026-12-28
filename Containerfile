@@ -132,6 +132,11 @@ RUN set -eux; \
     install -m 0755 opencode /usr/local/bin/opencode; \
     cd /; rm -rf "${workdir}"
 
+# ---- OpenCode system configuration ---------------------------------------
+# Register the canonical bundled-skill directory outside the home volume.
+RUN mkdir -p /etc/opencode
+COPY lib/opencode-system.json /etc/opencode/opencode.json
+
 # ---- mado (markdownlint-compatible Rust linter) - no apt package
 #      upstream, so verify the release tarball against its published
 #      .sha256 sidecar. -------------------------------------------------
