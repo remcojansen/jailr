@@ -36,13 +36,52 @@ the agent's permission prompts before granting access.
 ## Prerequisites
 
 - [Podman](https://podman.io/) (preferred) or [Docker](https://www.docker.com/)
-- A GitHub token available as `GH_TOKEN` or `GITHUB_TOKEN` in your shell
-  environment, or `gh` installed and authenticated (`gh auth login`) —
-  used for `gh`/agent auth; passed into the container each run, never
-  persisted to disk or baked into the image
+- Authentication keys for your chosen agent:
+  - **For GitHub Copilot and GitHub CLI**: A GitHub token available as `GH_TOKEN`
+    or `GITHUB_TOKEN` in your shell environment, or `gh` installed and
+    authenticated (`gh auth login`)
+  - **For OpenCode**: Model provider API keys (OpenAI, Anthropic, Mistral, Google)
 - (Optional) [Hunk](https://hunk.dev/) installed on the host if you want
   agent-driven diff review
 - OpenSSH client for the launcher to shell into the container image.
+
+### Authentication Setup
+
+jailr forwards the following authentication environment variables to the
+container. Set the appropriate variables in your shell before running jailr:
+
+#### For GitHub Copilot and GitHub CLI
+
+```bash
+export GH_TOKEN="ghp_your_github_token_here"
+# or
+export GITHUB_TOKEN="github_pat_your_token_here"
+```
+
+#### For OpenCode model providers
+
+```bash
+# OpenAI
+export OPENAI_API_KEY="sk-your-openai-api-key"
+
+# Anthropic
+export ANTHROPIC_API_KEY="sk-ant-your-anthropic-key"
+
+# Mistral
+export MISTRAL_API_KEY="your-mistral-api-key"
+
+# Google
+export GOOGLE_API_KEY="your-google-api-key"
+```
+
+#### Using GitHub CLI authentication
+
+If you have `gh` installed and authenticated, jailr automatically detects and
+forwards its token:
+
+```bash
+gh auth login
+```
 
 ## Quickstart
 
@@ -300,7 +339,11 @@ write access to the project directory. If a missing version is `latest` or
 
 | Variable | Purpose |
 |---|---|
-| `GH_TOKEN` / `GITHUB_TOKEN` | Forwarded; falls back to `gh auth token` |
+| `GH_TOKEN` / `GITHUB_TOKEN` | GitHub token for Copilot and GitHub CLI; falls back to `gh auth token` |
+| `OPENAI_API_KEY` | OpenAI API key for OpenCode |
+| `ANTHROPIC_API_KEY` | Anthropic API key for OpenCode |
+| `MISTRAL_API_KEY` | Mistral API key for OpenCode |
+| `GOOGLE_API_KEY` | Google API key for OpenCode |
 | `HUNK_MCP_PORT` | Forwarded with `--hunk-agent` if set |
 | `JAILR_ENGINE` | Force `podman` or `docker` |
 | `JAILR_IMAGE`  | Default image name/tag to run |
@@ -592,9 +635,6 @@ to use the entrypoint diagnostics and keep-alive behavior.
 
 ## Known limitations / not yet implemented
 
-- **Keyring/keychain forwarding** is missing. Agent authentication requires
-  an authenticated github-cli session on the host or storing the token in plain
-  text on the attached volume inside the container.
 - **Windows is not a supported host platform.**
 
 ## Licensing

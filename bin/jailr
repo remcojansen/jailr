@@ -47,6 +47,29 @@
 #                            inspection after exit or startup failure.
 #   -h, --help               Show this help and exit
 #
+# Authentication:
+#   Set environment variables before running jailr:
+#
+#   For GitHub Copilot:
+#     export GH_TOKEN="ghp_your_token_here"
+#     # or
+#     export GITHUB_TOKEN="github_pat_your_token_here"
+#
+#   For OpenCode model providers:
+#     export OPENAI_API_KEY="sk-your-openai-api-key"
+#     export ANTHROPIC_API_KEY="sk-ant-your-anthropic-key"
+#     export MISTRAL_API_KEY="your-mistral-api-key"
+#     export GOOGLE_API_KEY="your-google-api-key"
+#
+#   Examples:
+#     # Using environment variables
+#     export GH_TOKEN="ghp_..."
+#     jailr
+#
+#     # Using GitHub CLI authentication
+#     gh auth login
+#     jailr
+#
 # Any arguments after `--` are forwarded verbatim to the selected agent's
 # CLI inside the container (e.g. --model, permission flags, etc.).
 #
@@ -550,20 +573,18 @@ if [ "${ENGINE}" = "podman" ]; then
     CREATE_FLAGS+=(--userns=keep-id --user root)
 fi
 
-# GH token passthrough (never persisted, only forwarded if present on host).
+# Authentication passthrough (never persisted, only forwarded if present on host).
 # Falls back to `gh auth token` when GH_TOKEN isn't already set.
-# Passed to the remote `copilot` invocation itself (see below), not as
-# container -e flags: sshd doesn't inherit its own daemon environment into
-# spawned login sessions.
+# Passed to the remote agent invocation itself (see below), not as container
+# -e flags: sshd doesn't inherit its own daemon environment into login sessions.
 if [ -z "${GH_TOKEN:-}" ] && command -v gh >/dev/null 2>&1; then
     GH_TOKEN="$(gh auth token 2>/dev/null || true)"
 fi
-if [ -n "${GH_TOKEN:-}" ]; then
-    REMOTE_ENV_VARS+=("GH_TOKEN=${GH_TOKEN}")
-fi
-if [ -n "${GITHUB_TOKEN:-}" ]; then
-    REMOTE_ENV_VARS+=("GITHUB_TOKEN=${GITHUB_TOKEN}")
-fi
+for key_var in GH_TOKEN GITHUB_TOKEN OPENAI_API_KEY ANTHROPIC_API_KEY MISTRAL_API_KEY GOOGLE_API_KEY; do
+    if [ -n "${!key_var:-}" ]; then
+        REMOTE_ENV_VARS+=("${key_var}=${!key_var}")
+    fi
+done
 
 integration_status() {
     if [ "$1" -eq 1 ]; then
