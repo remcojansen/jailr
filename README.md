@@ -100,17 +100,11 @@ export OPENAI_API_KEY="your-openai-key"
 ANTHROPIC_API_KEY='your-anthropic-key'
 ```
 
-The file is parsed as data, not sourced as shell code. Matching single or
-double quotes are removed; variable and command expansion are not performed.
-Only full-line comments are supported—an inline `#` is part of the value.
+Quotes are optional; variable and command expansion is not performed.
 Duplicate keys and malformed lines are rejected with the filename and line
-number.
-
-Only the authentication variables listed above are loaded; unsupported names
-produce a warning and are not forwarded. For the same variable, process
-environment values take precedence over file values, and `gh auth token`
-remains the fallback when no GitHub token is available. Set `JAILR_ENV_FILE` to use a different file; an
-explicitly selected file that is missing or unreadable is an error.
+number. Only the authentication variables listed above are loaded.
+Environment variables override file values for the same key, and `gh auth
+token` remains the fallback. Set `JAILR_ENV_FILE` to use a different file.
 
 ```bash
 chmod 600 ~/.config/jailr/.env
