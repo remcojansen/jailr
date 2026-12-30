@@ -959,4 +959,76 @@ env HOME="${TEST_DIR}/home" CAPTURE="${CAPTURE}" ENGINE_CALLS="${ENGINE_CALLS}" 
 ! grep -q '^rm ' "${ENGINE_CALLS}" || fail "debug mode removed the container after a successful session"
 pass "debug mode also retains the container after a successful session"
 
+# --- User-level env file ---------------------------------------------------
+printf '%s\n' '#!/usr/bin/env bash' \
+    'for a in "$@"; do' \
+    '    if [ "${a}" = "BatchMode=yes" ]; then exit 0; fi' \
+    'done' \
+    'case "$*" in *"asdf-provision check"*) exit 0 ;; esac' \
+    'printf "%s\n" "$@" > "${SSH_CAPTURE}"' \
+    'exit 0' > "${FAKE_BIN}/ssh"
+chmod 755 "${FAKE_BIN}/ssh"
+
+mkdir -p "${TEST_DIR}/home/.config/jailr"
+printf '%s\n' \
+    '# comment' \
+    '' \
+    "export MISTRAL_API_KEY='file-mistral'" \
+    'export OPENAI_API_KEY="file-openai"' \
+    "ANTHROPIC_API_KEY='file-anthropic'" \
+    'GOOGLE_API_KEY="file google"' \
+    'GH_TOKEN=file-gh' \
+    'UNSUPPORTED_SECRET=do-not-forward' \
+    > "${TEST_DIR}/home/.config/jailr/.env"
+
+env -u JAILR_ENV_FILE -u GH_TOKEN -u GITHUB_TOKEN -u OPENAI_API_KEY \
+    -u ANTHROPIC_API_KEY -u GOOGLE_API_KEY \
+    HOME="${TEST_DIR}/home" XDG_CONFIG_HOME="${TEST_DIR}/home/.config" \
+    MISTRAL_API_KEY=process-mistral CAPTURE="${CAPTURE}" SSH_CAPTURE="${SSH_CAPTURE}" \
+    PATH="${FAKE_BIN}:${PATH}" "${LAUNCHER}" -m "${PROJECT}" \
+    > "${TEST_DIR}/env-file-output" 2>&1
+
+grep -Fq 'export MISTRAL_API_KEY=process-mistral' "${SSH_CAPTURE}" ||
+    fail "process environment did not override the env file"
+! grep -Fq 'file-mistral' "${SSH_CAPTURE}" ||
+    fail "env file overrode the process environment"
+grep -Fq 'export OPENAI_API_KEY=file-openai' "${SSH_CAPTURE}" ||
+    fail "export/quoted env entry was not loaded"
+grep -Fq 'export ANTHROPIC_API_KEY=file-anthropic' "${SSH_CAPTURE}" ||
+    fail "single-quoted env entry was not loaded"
+grep -Fq 'GOOGLE_API_KEY=file\ google' "${SSH_CAPTURE}" ||
+    fail "quoted whitespace was not preserved"
+grep -Fq 'export GH_TOKEN=file-gh' "${SSH_CAPTURE}" ||
+    fail "file token did not precede gh auth fallback"
+! grep -Fq 'UNSUPPORTED_SECRET' "${SSH_CAPTURE}" ||
+    fail "unsupported env variable was forwarded"
+grep -Fq 'warning: ignoring unsupported variable UNSUPPORTED_SECRET' "${TEST_DIR}/env-file-output" ||
+    fail "unsupported env variable did not produce a warning"
+pass "env file loads defaults with environment precedence and an allowlist"
+
+printf '%s\n' 'MISTRAL_API_KEY=custom-file' > "${TEST_DIR}/custom.env"
+env -u MISTRAL_API_KEY HOME="${TEST_DIR}/home" \
+    JAILR_ENV_FILE="${TEST_DIR}/custom.env" CAPTURE="${CAPTURE}" SSH_CAPTURE="${SSH_CAPTURE}" \
+    PATH="${FAKE_BIN}:${PATH}" "${LAUNCHER}" -m "${PROJECT}" >/dev/null 2>&1
+grep -Fq 'export MISTRAL_API_KEY=custom-file' "${SSH_CAPTURE}" ||
+    fail "JAILR_ENV_FILE override was not loaded"
+pass "JAILR_ENV_FILE selects an alternate env file"
+
+assert_output_contains "env file not found or not a regular file: ${TEST_DIR}/missing.env" \
+    env HOME="${TEST_DIR}/home" JAILR_ENV_FILE="${TEST_DIR}/missing.env" \
+    PATH="${FAKE_BIN}:${PATH}" "${LAUNCHER}" -m "${PROJECT}"
+pass "an explicitly missing env file is rejected"
+
+printf '%s\n' 'NOT A VALID LINE' > "${TEST_DIR}/invalid.env"
+assert_output_contains "invalid env entry in ${TEST_DIR}/invalid.env:1" \
+    env HOME="${TEST_DIR}/home" JAILR_ENV_FILE="${TEST_DIR}/invalid.env" \
+    PATH="${FAKE_BIN}:${PATH}" "${LAUNCHER}" -m "${PROJECT}"
+pass "malformed env entries report the file and line"
+
+printf '%s\n' 'MISTRAL_API_KEY=one' 'MISTRAL_API_KEY=two' > "${TEST_DIR}/duplicate.env"
+assert_output_contains "duplicate MISTRAL_API_KEY in ${TEST_DIR}/duplicate.env:2" \
+    env HOME="${TEST_DIR}/home" JAILR_ENV_FILE="${TEST_DIR}/duplicate.env" \
+    PATH="${FAKE_BIN}:${PATH}" "${LAUNCHER}" -m "${PROJECT}"
+pass "duplicate env keys are rejected"
+
 echo "All shell tests passed."

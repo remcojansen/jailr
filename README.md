@@ -83,6 +83,40 @@ forwards its token:
 gh auth login
 ```
 
+### User-level env file
+
+For persistent local credentials, jailr can read defaults from:
+
+```text
+${XDG_CONFIG_HOME:-$HOME/.config}/jailr/.env
+```
+
+For example:
+
+```dotenv
+# Comments and blank lines are allowed
+MISTRAL_API_KEY=your-mistral-key
+export OPENAI_API_KEY="your-openai-key"
+ANTHROPIC_API_KEY='your-anthropic-key'
+```
+
+The file is parsed as data, not sourced as shell code. Matching single or
+double quotes are removed; variable and command expansion are not performed.
+Only full-line comments are supported—an inline `#` is part of the value.
+Duplicate keys and malformed lines are rejected with the filename and line
+number.
+
+Only the authentication variables listed above are loaded; unsupported names
+produce a warning and are not forwarded. For the same variable, process
+environment values take precedence over file values, and `gh auth token`
+remains the fallback when no GitHub token is available. Set `JAILR_ENV_FILE` to use a different file; an
+explicitly selected file that is missing or unreadable is an error.
+
+```bash
+chmod 600 ~/.config/jailr/.env
+JAILR_ENV_FILE=~/.config/jailr/work.env jailr
+```
+
 ## Quickstart
 
 ```sh
@@ -345,6 +379,7 @@ write access to the project directory. If a missing version is `latest` or
 | `MISTRAL_API_KEY` | Mistral API key for OpenCode |
 | `GOOGLE_API_KEY` | Google API key for OpenCode |
 | `HUNK_MCP_PORT` | Forwarded with `--hunk-agent` if set |
+| `JAILR_ENV_FILE` | Alternate user-level env file (default: `~/.config/jailr/.env`) |
 | `JAILR_ENGINE` | Force `podman` or `docker` |
 | `JAILR_IMAGE`  | Default image name/tag to run |
 | `JAILR_AGENT`  | Default agent: `copilot` or `opencode` (default `opencode`) |

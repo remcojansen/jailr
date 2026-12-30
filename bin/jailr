@@ -192,6 +192,61 @@ require_option_value() {
     fi
 }
 
+# Load user-level authentication defaults without evaluating the file as code.
+# Process environment variables take precedence over values from the file.
+load_env_file() {
+    local env_file="${JAILR_ENV_FILE:-${XDG_CONFIG_HOME:-${HOME}/.config}/jailr/.env}"
+    if [ ! -f "${env_file}" ]; then
+        if [ -n "${JAILR_ENV_FILE:-}" ]; then
+            echo "error: env file not found or not a regular file: ${env_file}" >&2
+            return 1
+        fi
+        return 0
+    fi
+    if [ ! -r "${env_file}" ]; then
+        echo "error: env file is not readable: ${env_file}" >&2
+        return 1
+    fi
+
+    local line key value line_number=0 seen_keys=" "
+    while IFS= read -r line || [ -n "${line}" ]; do
+        line_number=$((line_number + 1))
+        line="${line%$'\r'}"
+        if [[ "${line}" =~ ^[[:space:]]*$ ]] || [[ "${line}" =~ ^[[:space:]]*# ]]; then
+            continue
+        fi
+        if [[ ! "${line}" =~ ^[[:space:]]*(export[[:space:]]+)?([a-zA-Z_][a-zA-Z0-9_]*)[[:space:]]*=[[:space:]]*(.*)$ ]]; then
+            echo "error: invalid env entry in ${env_file}:${line_number}" >&2
+            return 1
+        fi
+
+        key="${BASH_REMATCH[2]}"
+        value="${BASH_REMATCH[3]}"
+        value="${value#"${value%%[![:space:]]*}"}"
+        value="${value%"${value##*[![:space:]]}"}"
+        if [[ "${value}" =~ ^\"(.*)\"$ ]] || [[ "${value}" =~ ^\'(.*)\'$ ]]; then
+            value="${BASH_REMATCH[1]}"
+        fi
+
+        if [[ "${seen_keys}" == *" ${key} "* ]]; then
+            echo "error: duplicate ${key} in ${env_file}:${line_number}" >&2
+            return 1
+        fi
+        seen_keys+="${key} "
+
+        case "${key}" in
+            GH_TOKEN|GITHUB_TOKEN|OPENAI_API_KEY|ANTHROPIC_API_KEY|MISTRAL_API_KEY|GOOGLE_API_KEY)
+                if [ -z "${!key+x}" ]; then
+                    printf -v "${key}" '%s' "${value}"
+                fi
+                ;;
+            *)
+                echo "jailr: warning: ignoring unsupported variable ${key} in ${env_file}:${line_number}" >&2
+                ;;
+        esac
+    done < "${env_file}"
+}
+
 while [ $# -gt 0 ]; do
     case "$1" in
         -m|--mount)
@@ -574,6 +629,9 @@ fi
 if [ "${ENGINE}" = "podman" ]; then
     CREATE_FLAGS+=(--userns=keep-id --user root)
 fi
+
+# Load file defaults before applying process-environment and gh auth fallback.
+load_env_file
 
 # Authentication passthrough (never persisted, only forwarded if present on host).
 # Falls back to `gh auth token` when GH_TOKEN isn't already set.
