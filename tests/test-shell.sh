@@ -239,6 +239,7 @@ env HOME="${TEST_DIR}/home" GH_TOKEN="test-secret-token" CAPTURE="${CAPTURE}" \
 
 for expected in \
     "Engine: podman" "Image: jailr" "Agent: opencode" "Working directory: ${PROJECT}" \
+    "Features:" \
     "State volume: jailr_" "${PROJECT} -> ${PROJECT}" \
     "${SECOND_PROJECT} -> /workspace/other" \
     "${TEST_DIR}/home/.gitconfig:/home/copilot/.gitconfig:ro" \

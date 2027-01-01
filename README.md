@@ -187,9 +187,8 @@ build`.
 
 Before starting the container, the launcher prints the selected engine, image,
 agent, working directory, state volume, project and additional mounts, and
-enabled integrations and whether automatic tool installation is enabled. It
-reports whether a GitHub token is available without printing the token or
-forwarded agent arguments. The summary uses color on
+enabled features. It reports whether a GitHub token is available without
+printing the token or forwarded agent arguments. The summary uses color on
 supported terminals; set `NO_COLOR` to disable it.
 When both input and the summary are connected to a terminal, press Enter
 to continue or Ctrl-C to cancel. Non-interactive runs do not pause.
