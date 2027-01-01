@@ -33,16 +33,23 @@
 #                            container's ~/.gitconfig (default: ~/.gitconfig).
 #                            Useful for switching between multiple gitconfig
 #                            profiles (e.g. ~/.gitconfig-work) per project.
-#   --gpg-agent              Forward host's gpg-agent socket and mount public
-#                            keyrings for GPG commit signing.
-#   --ssh-agent              Forward host's SSH_AUTH_SOCK (ssh-agent) for SSH
+#   --gpg-agent              Require and forward the host's gpg-agent socket and
+#                            mount public keyrings for GPG commit signing.
+#                            By default, forwarding is enabled when detected.
+#   --no-gpg-agent           Disable GPG agent forwarding.
+#   --ssh-agent              Require and forward the host's SSH_AUTH_SOCK for SSH
 #                            public-key auth and SSH commit signing.
-#   --hunk-agent             Enable agent access to host Hunk live sessions by
-#                            forwarding Hunk's broker host/runtime state.
+#                            By default, forwarding is enabled when detected.
+#   --no-ssh-agent           Disable SSH agent forwarding.
+#   --hunk-agent             Require and enable agent access to host Hunk live
+#                            sessions by forwarding Hunk's broker/runtime state.
+#                            By default, forwarding is enabled when detected.
+#   --no-hunk-agent          Disable Hunk integration.
 #   --auto-install-tools     Install missing pinned tools from mounted projects'
-#                            .tool-versions files via asdf without prompting.
-#                            Useful for non-interactive/automated runs. Without this
-#                            flag, you're prompted interactively instead.
+#                            .tool-versions files via asdf without prompting
+#                            (default).
+#   --no-auto-install-tools  Prompt before installing missing tools instead.
+#                            Non-interactive runs skip installation.
 #   --debug                  Stream container logs and keep the container for
 #                            inspection after exit or startup failure.
 #   -h, --help               Show this help and exit
@@ -165,10 +172,10 @@ IMAGE="${JAILR_IMAGE:-jailr}"
 AGENT="${JAILR_AGENT:-opencode}"
 STATE_VOLUME=""
 GITCONFIG_PATH="${HOME}/.gitconfig"
-GPG_AGENT=0
-SSH_AGENT=0
-HUNK_AGENT=0
-AUTO_INSTALL_TOOLS=0
+GPG_AGENT=auto
+SSH_AGENT=auto
+HUNK_AGENT=auto
+AUTO_INSTALL_TOOLS=1
 DEBUG=0
 MOUNT_ARGS=()
 MOUNT_MODES=()
@@ -309,16 +316,32 @@ while [ $# -gt 0 ]; do
             GPG_AGENT=1
             shift
             ;;
+        --no-gpg-agent)
+            GPG_AGENT=0
+            shift
+            ;;
         --ssh-agent)
             SSH_AGENT=1
+            shift
+            ;;
+        --no-ssh-agent)
+            SSH_AGENT=0
             shift
             ;;
         --hunk-agent)
             HUNK_AGENT=1
             shift
             ;;
+        --no-hunk-agent)
+            HUNK_AGENT=0
+            shift
+            ;;
         --auto-install-tools)
             AUTO_INSTALL_TOOLS=1
+            shift
+            ;;
+        --no-auto-install-tools)
+            AUTO_INSTALL_TOOLS=0
             shift
             ;;
         --debug)
@@ -359,8 +382,10 @@ if [ "${GITCONFIG_PATH}" != "${HOME}/.gitconfig" ] && [ ! -f "${GITCONFIG_PATH}"
     exit 1
 fi
 
-# --- Validate GPG/SSH agent forwarding requirements ----------------------
-# Both --gpg-agent and --ssh-agent forward host sockets over the SSH session.
+# --- Detect and validate GPG/SSH agent forwarding -------------------------
+# Auto mode enables an integration only when its host socket is available.
+# Explicit --gpg-agent/--ssh-agent requests remain strict and fail if the
+# prerequisite is missing. Both forward host sockets over the SSH session.
 BRIDGE_DIR="/home/copilot/.jailr-bridge"
 
 GPG_FLAGS=()
@@ -379,13 +404,21 @@ if [ -n "${TERM_PROGRAM_VERSION:-}" ]; then
 fi
 
 gpg_socket=""
-if [ "${GPG_AGENT}" -eq 1 ]; then
+if [ "${GPG_AGENT}" != "0" ]; then
     gpg_socket="$(gpgconf --list-dirs agent-socket 2>/dev/null || echo "${HOME}/.gnupg/S.gpg-agent")"
     if [ ! -S "${gpg_socket}" ]; then
-        echo "error: --gpg-agent requested, but GPG agent socket not found at: ${gpg_socket}" >&2
-        echo "hint: ensure gpg-agent is running on the host (e.g. gpgconf --launch gpg-agent)" >&2
-        exit 1
+        if [ "${GPG_AGENT}" = "1" ]; then
+            echo "error: --gpg-agent requested, but GPG agent socket not found at: ${gpg_socket}" >&2
+            echo "hint: ensure gpg-agent is running on the host (e.g. gpgconf --launch gpg-agent)" >&2
+            exit 1
+        fi
+        GPG_AGENT=0
+        gpg_socket=""
+    else
+        GPG_AGENT=1
     fi
+fi
+if [ "${GPG_AGENT}" -eq 1 ]; then
     if [ -f "${HOME}/.gnupg/pubring.kbx" ]; then
         GPG_FLAGS+=(-v "${HOME}/.gnupg/pubring.kbx:${BRIDGE_DIR}/pubring.kbx:ro")
     fi
@@ -399,13 +432,21 @@ if [ "${GPG_AGENT}" -eq 1 ]; then
 fi
 
 ssh_agent_sock_host=""
-if [ "${SSH_AGENT}" -eq 1 ]; then
+if [ "${SSH_AGENT}" != "0" ]; then
     ssh_agent_sock_host="${SSH_AUTH_SOCK:-}"
     if [ -z "${ssh_agent_sock_host}" ] || [ ! -S "${ssh_agent_sock_host}" ]; then
-        echo "error: --ssh-agent requested, but SSH_AUTH_SOCK is not set to a valid socket" >&2
-        echo "hint: ensure ssh-agent is running on the host and SSH_AUTH_SOCK is exported" >&2
-        exit 1
+        if [ "${SSH_AGENT}" = "1" ]; then
+            echo "error: --ssh-agent requested, but SSH_AUTH_SOCK is not set to a valid socket" >&2
+            echo "hint: ensure ssh-agent is running on the host and SSH_AUTH_SOCK is exported" >&2
+            exit 1
+        fi
+        SSH_AGENT=0
+        ssh_agent_sock_host=""
+    else
+        SSH_AGENT=1
     fi
+fi
+if [ "${SSH_AGENT}" -eq 1 ]; then
     if [ -f "${HOME}/.ssh/known_hosts" ]; then
         SSH_FLAGS+=(-v "${HOME}/.ssh/known_hosts:/etc/ssh/ssh_known_hosts:ro")
     fi
@@ -415,18 +456,27 @@ fi
 ENGINE="$(detect_engine)"
 
 # --- Hunk live-session forwarding ---------------------------------------
+# Auto mode uses Hunk only when its host runtime state exists. An explicit
+# --hunk-agent request fails instead, so a missing host setup is never silent.
 HUNK_FLAGS=()
-if [ "${HUNK_AGENT}" -eq 1 ]; then
-    hunk_runtime_dir=""
+hunk_runtime_dir=""
+if [ "${HUNK_AGENT}" != "0" ]; then
     if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "${XDG_RUNTIME_DIR}/hunk-mcp" ]; then
         hunk_runtime_dir="${XDG_RUNTIME_DIR}/hunk-mcp"
     elif [ -d "${HOME}/.hunk/hunk-mcp" ]; then
         hunk_runtime_dir="${HOME}/.hunk/hunk-mcp"
-    else
+    elif [ "${HUNK_AGENT}" = "1" ]; then
         echo "error: --hunk-agent requested, but no host Hunk runtime state was found" >&2
         echo "hint: start Hunk on the host first, then retry" >&2
         exit 1
+    else
+        HUNK_AGENT=0
     fi
+    if [ -n "${hunk_runtime_dir}" ]; then
+        HUNK_AGENT=1
+    fi
+fi
+if [ "${HUNK_AGENT}" -eq 1 ]; then
     HUNK_FLAGS+=(-v "${hunk_runtime_dir}:/home/copilot/.hunk/hunk-mcp:ro")
     hunk_broker_port="${HUNK_MCP_PORT:-47657}"
     case "${hunk_broker_port}" in
@@ -680,10 +730,11 @@ if [ "${#additional_mounts[@]}" -gt 0 ]; then
         printf '    %q\n' "${additional_mounts[i]}" >&2
     done
 fi
-printf '  Integrations:\n    %s  GPG agent\n    %s  SSH agent\n    %s  Hunk\n' \
+printf '  Integrations:\n    %s  GPG agent\n    %s  SSH agent\n    %s  Hunk\n    %s  Auto-install tools\n' \
     "$(integration_status "${GPG_AGENT}")" \
     "$(integration_status "${SSH_AGENT}")" \
-    "$(integration_status "${HUNK_AGENT}")" >&2
+    "$(integration_status "${HUNK_AGENT}")" \
+    "$(integration_status "${AUTO_INSTALL_TOOLS}")" >&2
 if [ -n "${GH_TOKEN:-}" ] || [ -n "${GITHUB_TOKEN:-}" ]; then
     echo "  GitHub token: available" >&2
 else
@@ -730,7 +781,7 @@ ssh_common_opts=(
 wait_for_ssh_ready "${ssh_common_opts[@]}"
 STARTUP_COMPLETE=1
 
-# --- Offer to provision pinned tool versions from .tool-versions --------
+# --- Provision pinned tool versions from .tool-versions ------------------
 pending_projects=()
 pending_versions=()
 for container_path in "${CONTAINER_PATHS[@]}"; do
@@ -750,7 +801,7 @@ done
 if [ "${#pending_projects[@]}" -gt 0 ]; then
     install_tools=0
     if [ "${AUTO_INSTALL_TOOLS}" -eq 1 ]; then
-        echo "jailr: --auto-install-tools set, installing without prompting" >&2
+        echo "jailr: installing missing tools without prompting (disable with --no-auto-install-tools)" >&2
         install_tools=1
     else
         reply=""
@@ -786,7 +837,7 @@ fi
 # every piece here and passing it as one argv element sidesteps both.
 remote_cmd="cd $(printf '%q' "${PRIMARY_CONTAINER_PATH}")"
 # Prepend asdf's shims dir so per-project pinned tool versions (see the
-# .tool-versions prompt above) take priority; asdf only ever creates a
+# .tool-versions provisioning above) take priority; asdf only ever creates a
 # shim for a plugin the project has actually opted into, so this has no
 # effect until then.
 remote_cmd+=" && export PATH=/home/copilot/.asdf/shims:\${PATH}"
