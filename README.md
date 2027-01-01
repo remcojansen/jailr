@@ -172,9 +172,11 @@ build`.
    Copilot CLI's hyperlink support detection still recognizes terminals
    like Ghostty, iTerm2, WezTerm, or VS Code inside the SSH session —
    otherwise links render styled but aren't clickable.
-1. With `--hunk-agent`, mounts Hunk's host runtime state read-only and
-   forwards its loopback-only broker over SSH so tools inside the container
-   can control host-side Hunk sessions.
+1. Auto-detects host GPG/SSH agents and Hunk runtime state, enabling available
+   integrations unless disabled with `--no-gpg-agent`, `--no-ssh-agent`, or
+   `--no-hunk-agent`. Explicit `--gpg-agent`, `--ssh-agent`, and `--hunk-agent`
+   flags instead require the corresponding host setup. Hunk's runtime state is
+   mounted read-only and its loopback-only broker is forwarded over SSH.
 1. Starts the container **detached**, then connects in over a
    narrowly-scoped, loopback-only SSH session (fresh single-use keypair,
    torn down with the container) to run the selected agent CLI (`copilot`
@@ -185,7 +187,7 @@ build`.
 
 Before starting the container, the launcher prints the selected engine, image,
 agent, working directory, state volume, project and additional mounts, and
-enabled integrations. It reports whether a GitHub token is available without
+enabled features. It reports whether a GitHub token is available without
 printing the token or forwarded agent arguments. The summary uses color on
 supported terminals; set `NO_COLOR` to disable it.
 When both input and the summary are connected to a terminal, press Enter
@@ -211,13 +213,19 @@ jailr [-m <path> ...] [options] [-- <agent CLI args...>]
   -e, --engine <podman|docker>  Force a specific container engine
   -g, --gitconfig <path>        Host file to mount read-only as ~/.gitconfig
                                  (default: ~/.gitconfig)
-  --gpg-agent                   Forward host gpg-agent socket and mount public keyrings
-                                 read-only for GPG commit signing
-  --ssh-agent                   Forward host SSH_AUTH_SOCK (ssh-agent) for SSH public-key
-                                 auth and SSH commit signing
-  --hunk-agent                  Enable agent access to host Hunk live sessions
-  --auto-install-tools          Install pending .tool-versions tools via asdf
-                                 without prompting (for non-interactive runs)
+  --gpg-agent                   Require and forward the host gpg-agent socket and mount
+                                 public keyrings read-only (default: auto-detect)
+  --no-gpg-agent                Disable GPG agent forwarding
+  --ssh-agent                   Require and forward host SSH_AUTH_SOCK for SSH public-key
+                                 auth and signing (default: auto-detect)
+  --no-ssh-agent                Disable SSH agent forwarding
+  --hunk-agent                  Require and enable agent access to host Hunk live sessions
+                                 (default: auto-detect)
+  --no-hunk-agent               Disable Hunk integration
+  --auto-install-tools          Install pending .tool-versions tools via asdf without
+                                 prompting (default)
+  --no-auto-install-tools       Prompt before installing pending tools; non-interactive
+                                 runs skip installation
   --debug                       Stream container logs and keep the container
                                  for inspection after exit or startup failure
   -h, --help                    Show help
@@ -352,16 +360,20 @@ one-size-fits-all global version. `asdf`'s shims directory is put ahead of
 the rest of `PATH` for this reason.
 
 The launcher checks the top-level `.tool-versions` file of each mounted
-project, including read-only mounts. It lists missing tools by project and
-asks once before installing them into the selected volume via `asdf plugin
-add`/`asdf install`. Only the versions listed at startup are installed;
-the launcher does not install unrelated versions from parent or home
-configuration. Declining or running without input skips provisioning for
-that run. You can still install tools manually inside the container, or
-answer "yes" on a later run. Pass `--auto-install-tools` to install pending
-tools for all mounts without prompting. Some tool installations may require
+project, including read-only mounts. It lists missing tools by project and,
+by default, installs them into the selected volume via `asdf plugin add`/
+`asdf install` without prompting. Pass `--no-auto-install-tools` to ask once
+instead; declining or running without input then skips provisioning for that
+run. `--auto-install-tools` explicitly selects the default behavior. Only the
+versions listed at startup are installed; the launcher does not install
+unrelated versions from parent or home configuration. You can still install
+tools manually inside the container. Some tool installations may require
 write access to the project directory. If a missing version is `latest` or
 `latest:<filter>`, the launcher stops and asks you to pin a specific version.
+
+Automatic provisioning can execute `asdf` plugin installation code from the
+projects' selected plugins. Use `--no-auto-install-tools` when working with
+projects you do not trust.
 
 ### Environment variables
 
@@ -372,7 +384,7 @@ write access to the project directory. If a missing version is `latest` or
 | `ANTHROPIC_API_KEY` | Anthropic API key for OpenCode |
 | `MISTRAL_API_KEY` | Mistral API key for OpenCode |
 | `GOOGLE_API_KEY` | Google API key for OpenCode |
-| `HUNK_MCP_PORT` | Forwarded with `--hunk-agent` if set |
+| `HUNK_MCP_PORT` | Broker port used when Hunk integration is enabled |
 | `JAILR_ENV_FILE` | Alternate user-level env file (default: `~/.config/jailr/.env`) |
 | `JAILR_ENGINE` | Force `podman` or `docker` |
 | `JAILR_IMAGE`  | Default image name/tag to run |
@@ -463,26 +475,36 @@ commands on the host instead.
 
 ### Agent forwarding (GPG / SSH)
 
-`--gpg-agent` and `--ssh-agent` forward your host's `gpg-agent` socket
-and/or `SSH_AUTH_SOCK` (ssh-agent) into the container, over the same SSH
-session the launcher always establishes (see [What the launcher does](#what-the-launcher-does)
-above). Your private key material remains strictly on the host — only the
-live agent socket is forwarded, plus your GPG public keyrings
-(`pubring.kbx` / `pubring.gpg`) read-only.
+The launcher forwards your host's `gpg-agent` socket and/or `SSH_AUTH_SOCK`
+(ssh-agent) into the container over the same SSH session it always establishes
+(see [What the launcher does](#what-the-launcher-does) above). Each integration
+is enabled automatically when its host socket is detected. Your private key
+material remains strictly on the host — only the live agent socket is
+forwarded, plus your GPG public keyrings (`pubring.kbx` / `pubring.gpg`)
+read-only.
 
 ```sh
+# Forward whichever agents are detected:
+jailr -m ~/code/my-project
+
+# Opt out of either or both:
+jailr -m ~/code/my-project --no-gpg-agent --no-ssh-agent
+
+# Require a specific agent and fail if it is unavailable:
 jailr -m ~/code/my-project --gpg-agent
 jailr -m ~/code/my-project --ssh-agent
 ```
 
-Ensure `gpg-agent`/`ssh-agent` is active on your host before running. Because
-`~/.gitconfig` is mounted read-only, Git inside the container inherits your
-`user.signingKey`/`gpg.format` and `commit.gpgSign` configuration
+Automatic detection skips unavailable agents; explicit `--gpg-agent` or
+`--ssh-agent` requires the corresponding agent to be active on your host.
+Because `~/.gitconfig` is mounted read-only, Git inside the container inherits
+your `user.signingKey`/`gpg.format` and `commit.gpgSign` configuration
 automatically.
 
-When `--ssh-agent` is used and `~/.ssh/known_hosts` exists on the host, it is
-mounted read-only as `/etc/ssh/ssh_known_hosts` so GitHub SSH remotes can use
-the forwarded agent without a separate host-key prompt inside the container.
+When SSH agent forwarding is enabled and `~/.ssh/known_hosts` exists on the
+host, it is mounted read-only as `/etc/ssh/ssh_known_hosts` so GitHub SSH
+remotes can use the forwarded agent without a separate host-key prompt inside
+the container.
 
 ## Hunk integration
 
@@ -490,9 +512,10 @@ the forwarded agent without a separate host-key prompt inside the container.
 on the host** — it registers with a local loopback daemon that the `hunk`
 CLI talks to. The container only needs the `hunk` CLI **client** (already
 installed in the image) plus network reachability to that host daemon,
-which the launcher sets up when `--hunk-agent` is enabled.
-This integration is opt-in: run the launcher with `--hunk-agent` when you want
-the agent to inspect, navigate, or comment on a live host-side Hunk session.
+which the launcher sets up when Hunk integration is enabled. Integration is
+enabled automatically when host runtime state is detected; use
+`--no-hunk-agent` to opt out or `--hunk-agent` to require it and fail when no
+host runtime state is found.
 The bundled Hunk skills are available to both agents from
 `/usr/local/bin/skills`. OpenCode registers this directory in
 `/etc/opencode/opencode.json`; Copilot receives it through
@@ -505,8 +528,9 @@ To use it:
 
 1. On the host, open a review: `hunk diff` (or `hunk show`, etc.) from the
    same repo root you're mounting into the container via `--mount`.
-1. Start your chosen agent with `--hunk-agent`:
-   `jailr -m /path/to/repo --hunk-agent`.
+1. Start your chosen agent; detected Hunk runtime state is forwarded
+   automatically: `jailr -m /path/to/repo`. Add `--hunk-agent` to require the
+   integration explicitly.
 1. Ask the agent to review the live session (e.g. "review the Hunk session
    for this repo") — it will use `hunk session ...` commands to
    navigate/comment, as described in
@@ -516,27 +540,30 @@ Because `--mount` preserves the host's absolute path inside the container,
 matching by repo root is predictable as long as you run Hunk on the host
 against the exact directory you passed to `--mount`.
 
-`--hunk-agent` forwards Hunk's host broker port to the same loopback port
+Hunk integration forwards the host broker port to the same loopback port
 inside the container over the launcher's SSH connection. The Hunk CLI
 therefore connects to `127.0.0.1` and retains the broker's loopback-only
 security checks. `HUNK_MCP_PORT` selects a non-default broker port when set.
 The launcher also mounts the host broker runtime state read-only from
 `$XDG_RUNTIME_DIR/hunk-mcp` when available, or `$HOME/.hunk/hunk-mcp`
-otherwise. If neither exists, start a Hunk window on the host first.
+otherwise. Automatic detection skips Hunk if neither exists; explicit
+`--hunk-agent` asks you to start a Hunk window on the host first.
 
 ### Hunk broker is shared across all projects by default
 
 The Hunk broker is a single daemon per host: by default, every project has
 one daemon on the same port (47657), holding every live session you have
-open anywhere. `--hunk-agent` mounts and forwards credentials for that same
-daemon into every container, regardless of which project the container was
-launched for. In practice this means a container running `--hunk-agent` for
-one project can list, read the diff of, navigate, comment on, or clear
-comments from **any other live Hunk session on the host**, including ones
-for unrelated or confidential projects you happen to have open in another
-terminal — not just the repo you mounted into that container. This isn't
-limited to UI control: `hunk session review --include-patch` returns full
-diff content, so the exposure includes code, not only session metadata.
+open anywhere. Hunk integration mounts and forwards credentials for that same
+daemon into every enabled container, regardless of which project the container
+was launched for. In practice this means a container with Hunk integration for
+one project can list, read the diff of, navigate, comment on, or clear comments
+from **any other live Hunk session on the host**, including ones for unrelated
+or confidential projects you happen to have open in another terminal — not just
+the repo you mounted into that container. This isn't limited to UI control:
+`hunk session review --include-patch` returns full diff content, so the exposure
+includes code, not only session metadata. Because detection enables this
+integration automatically, use `--no-hunk-agent` for containers that should not
+have access to host-side sessions.
 
 If you only ever have one project's Hunk session open at a time, this has
 no practical effect. If you keep multiple projects' Hunk sessions open

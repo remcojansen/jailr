@@ -5,6 +5,15 @@ set -euo pipefail
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 LAUNCHER="${ROOT_DIR}/bin/jailr"
 ENTRYPOINT="${ROOT_DIR}/lib/entrypoint.sh"
+# Preserve the original opt-in scenarios explicitly. Later positive flags
+# override these opt-outs, while dedicated cases below exercise the new defaults.
+LEGACY_LAUNCHER=(
+    "${LAUNCHER}"
+    --no-gpg-agent
+    --no-ssh-agent
+    --no-hunk-agent
+    --no-auto-install-tools
+)
 TEST_DIR="$(mktemp -d)"
 trap 'rm -rf "${TEST_DIR}"' EXIT
 
@@ -35,35 +44,35 @@ printf '%s\n' '[user]' > "${TEST_DIR}/home/.gitconfig"
 printf '%s\n' '{}' > "${TEST_DIR}/home/.copilot/config.json"
 printf '%s\n' 'instructions' > "${TEST_DIR}/home/.copilot/copilot-instructions.md"
 
-assert_output_contains "-m requires a value" "${LAUNCHER}" -m
-assert_output_contains "--mount-ro requires a value" "${LAUNCHER}" --mount-ro
+assert_output_contains "-m requires a value" "${LEGACY_LAUNCHER[@]}" -m
+assert_output_contains "--mount-ro requires a value" "${LEGACY_LAUNCHER[@]}" --mount-ro
 pass "missing option values are rejected"
 
-assert_output_contains "--state-volume requires a value" "${LAUNCHER}" --state-volume
+assert_output_contains "--state-volume requires a value" "${LEGACY_LAUNCHER[@]}" --state-volume
 assert_output_contains "--state-volume must start with a letter or digit" \
-    "${LAUNCHER}" --state-volume 'invalid/name'
+    "${LEGACY_LAUNCHER[@]}" --state-volume 'invalid/name'
 assert_output_contains "--state-volume must start with a letter or digit" \
-    "${LAUNCHER}" --state-volume '-invalid'
+    "${LEGACY_LAUNCHER[@]}" --state-volume '-invalid'
 pass "invalid state-volume names are rejected"
 
 assert_output_contains "--engine must be podman or docker" \
-    "${LAUNCHER}" --engine invalid -m "${TEST_DIR}"
+    "${LEGACY_LAUNCHER[@]}" --engine invalid -m "${TEST_DIR}"
 pass "invalid engines are rejected"
 
 assert_output_contains "--agent must be copilot or opencode" \
-    "${LAUNCHER}" --agent invalid -m "${TEST_DIR}"
+    "${LEGACY_LAUNCHER[@]}" --agent invalid -m "${TEST_DIR}"
 pass "invalid --agent values are rejected"
 
 assert_output_contains "JAILR_AGENT must be copilot or opencode" \
-    env JAILR_AGENT=invalid "${LAUNCHER}" -m "${TEST_DIR}"
+    env JAILR_AGENT=invalid "${LEGACY_LAUNCHER[@]}" -m "${TEST_DIR}"
 pass "invalid JAILR_AGENT values are rejected"
 
 assert_output_contains "GPG agent socket not found" \
-    env HOME="${TEST_DIR}/home" GNUPGHOME="${TEST_DIR}/home/.gnupg" "${LAUNCHER}" -m "${TEST_DIR}" --gpg-agent
+    env HOME="${TEST_DIR}/home" GNUPGHOME="${TEST_DIR}/home/.gnupg" "${LEGACY_LAUNCHER[@]}" -m "${TEST_DIR}" --gpg-agent
 pass "--gpg-agent fails when GPG agent socket is missing"
 
 assert_output_contains "SSH_AUTH_SOCK is not set to a valid socket" \
-    env -u SSH_AUTH_SOCK HOME="${TEST_DIR}/home" "${LAUNCHER}" -m "${TEST_DIR}" --ssh-agent
+    env -u SSH_AUTH_SOCK HOME="${TEST_DIR}/home" "${LEGACY_LAUNCHER[@]}" -m "${TEST_DIR}" --ssh-agent
 pass "--ssh-agent fails when SSH_AUTH_SOCK is missing"
 
 # --- Fake podman: starts containers and publishes port 65000 -------------
@@ -132,15 +141,32 @@ printf '%s\n' \
     'exit 0' > "${FAKE_BIN}/ssh"
 chmod 755 "${FAKE_BIN}/ssh"
 
+# With no host integrations available, auto mode skips them without failing.
+AUTO_SUMMARY="${TEST_DIR}/auto-summary"
+env -u SSH_AUTH_SOCK -u XDG_RUNTIME_DIR HOME="${TEST_DIR}/home" \
+    GNUPGHOME="${TEST_DIR}/home/.gnupg" CAPTURE="${CAPTURE}" \
+    SSH_CAPTURE="${SSH_CAPTURE}" PATH="${FAKE_BIN}:${PATH}" \
+    "${LAUNCHER}" -m "${PROJECT}" >/dev/null 2>"${AUTO_SUMMARY}"
+for expected in \
+    "- disabled  GPG agent" "- disabled  SSH agent" "- disabled  Hunk" \
+    "✓ enabled  Auto-install tools"; do
+    grep -Fq -- "${expected}" "${AUTO_SUMMARY}" ||
+        fail "automatic-default summary did not show: ${expected}"
+done
+! grep -Fq "GNUPGHOME=" "${SSH_CAPTURE}" || fail "missing GPG agent was forwarded automatically"
+! grep -Fq "SSH_AUTH_SOCK=" "${SSH_CAPTURE}" || fail "missing SSH agent was forwarded automatically"
+! grep -Fq "HUNK_MCP_HOST=" "${SSH_CAPTURE}" || fail "missing Hunk runtime was forwarded automatically"
+pass "unavailable integrations are skipped and tool auto-install defaults on"
+
 assert_output_contains "no host Hunk runtime state was found" \
     env -u XDG_RUNTIME_DIR HOME="${TEST_DIR}/home" CAPTURE="${CAPTURE}" SSH_CAPTURE="${SSH_CAPTURE}" PATH="${FAKE_BIN}:${PATH}" \
-    "${LAUNCHER}" -m "${PROJECT}" --hunk-agent
+    "${LEGACY_LAUNCHER[@]}" -m "${PROJECT}" --hunk-agent
 pass "--hunk-agent fails when host Hunk runtime state is missing"
 
 INITIAL_ENGINE_CALLS="${TEST_DIR}/initial-engine-calls"
 HOME="${TEST_DIR}/home" CAPTURE="${CAPTURE}" SSH_CAPTURE="${SSH_CAPTURE}" \
     ENGINE_CALLS="${INITIAL_ENGINE_CALLS}" PATH="${FAKE_BIN}:${PATH}" \
-    "${LAUNCHER}" -m "${PROJECT}" --agent copilot >/dev/null
+    "${LEGACY_LAUNCHER[@]}" -m "${PROJECT}" --agent copilot >/dev/null
 
 home_volume_line="$(grep -nE ':/home/copilot:z$' "${CAPTURE}" | head -n1 | cut -d: -f1)"
 config_line="$(grep -nFx "${TEST_DIR}/home/.copilot/config.json:/home/copilot/.copilot-config-seed.json:ro" "${CAPTURE}" | cut -d: -f1)"
@@ -161,7 +187,7 @@ pass "state volume precedes nested read-only mounts"
 
 mkdir -p "${TEST_DIR}/home-without-skills"
 HOME="${TEST_DIR}/home-without-skills" CAPTURE="${CAPTURE}" SSH_CAPTURE="${SSH_CAPTURE}" \
-    PATH="${FAKE_BIN}:${PATH}" "${LAUNCHER}" -m "${PROJECT}" --agent copilot >/dev/null 2>&1
+    PATH="${FAKE_BIN}:${PATH}" "${LEGACY_LAUNCHER[@]}" -m "${PROJECT}" --agent copilot >/dev/null 2>&1
 ! grep -Fq ":/home/copilot/.agents/skills:" "${CAPTURE}" ||
     fail "skills mount was passed when the host directory is missing"
 pass "missing host skills directory is not mounted"
@@ -175,9 +201,9 @@ grep -Fq "copilot@127.0.0.1" "${SSH_CAPTURE}" || fail "ssh session did not targe
 grep -Fq "IdentitiesOnly=yes" "${SSH_CAPTURE}" || fail "ssh session did not specify IdentitiesOnly=yes"
 grep -Fq "cd ${PROJECT} &&" "${SSH_CAPTURE}" || fail "remote command did not cd into the project"
 grep -Fq "exec copilot" "${SSH_CAPTURE}" || fail "remote command did not exec copilot"
-! grep -Fq "HUNK_MCP_HOST=" "${SSH_CAPTURE}" || fail "Hunk forwarding should be disabled by default"
+! grep -Fq "HUNK_MCP_HOST=" "${SSH_CAPTURE}" || fail "--no-hunk-agent did not disable Hunk forwarding"
 ! grep -Fq "127.0.0.1:47657:127.0.0.1:47657" "${SSH_CAPTURE}" ||
-    fail "Hunk tunnel should be disabled by default"
+    fail "--no-hunk-agent did not disable the Hunk tunnel"
 pass "launcher always connects in over ssh to run copilot"
 
 grep -Fq "export COPILOT_SKILLS_DIRS=/usr/local/bin/skills" "${SSH_CAPTURE}" ||
@@ -190,7 +216,7 @@ mkdir -p "${TEST_DIR}/home/.config/opencode"
 printf '%s\n' '{}' > "${TEST_DIR}/home/.config/opencode/opencode.json"
 printf '%s\n' 'opencode instructions' > "${TEST_DIR}/home/.config/opencode/AGENTS.md"
 HOME="${TEST_DIR}/home" CAPTURE="${CAPTURE}" SSH_CAPTURE="${SSH_CAPTURE}" PATH="${FAKE_BIN}:${PATH}" \
-    "${LAUNCHER}" -m "${PROJECT}" >/dev/null
+    "${LEGACY_LAUNCHER[@]}" -m "${PROJECT}" >/dev/null
 
 grep -Fq "exec opencode" "${SSH_CAPTURE}" || fail "default agent did not exec opencode"
 grep -Fxq "${TEST_DIR}/home/.config/opencode/opencode.json:/home/copilot/.opencode-config-seed.json:ro" "${CAPTURE}" ||
@@ -208,15 +234,17 @@ SECOND_PROJECT="${TEST_DIR}/second-project"
 mkdir -p "${SECOND_PROJECT}"
 env HOME="${TEST_DIR}/home" GH_TOKEN="test-secret-token" CAPTURE="${CAPTURE}" \
     SSH_CAPTURE="${SSH_CAPTURE}" PATH="${FAKE_BIN}:${PATH}" \
-    "${LAUNCHER}" -m "${PROJECT}" -m "${SECOND_PROJECT}:/workspace/other" \
+    "${LEGACY_LAUNCHER[@]}" -m "${PROJECT}" -m "${SECOND_PROJECT}:/workspace/other" \
     -- --model test-secret-argument >/dev/null 2>"${SUMMARY}"
 
 for expected in \
     "Engine: podman" "Image: jailr" "Agent: opencode" "Working directory: ${PROJECT}" \
+    "Features:" \
     "State volume: jailr_" "${PROJECT} -> ${PROJECT}" \
     "${SECOND_PROJECT} -> /workspace/other" \
     "${TEST_DIR}/home/.gitconfig:/home/copilot/.gitconfig:ro" \
-    "- disabled  GPG agent" "- disabled  SSH agent" "- disabled  Hunk" "GitHub token: available"; do
+    "- disabled  GPG agent" "- disabled  SSH agent" "- disabled  Hunk" \
+    "- disabled  Auto-install tools" "GitHub token: available"; do
     grep -Fq -- "${expected}" "${SUMMARY}" || fail "startup summary did not show: ${expected}"
 done
 ! grep -Fq "test-secret-token" "${SUMMARY}" || fail "startup summary exposed the GitHub token"
@@ -226,7 +254,7 @@ done
 pass "startup summary shows effective configuration without secrets"
 
 env HOME="${TEST_DIR}/home" CAPTURE="${CAPTURE}" SSH_CAPTURE="${SSH_CAPTURE}" PATH="${FAKE_BIN}:${PATH}" \
-    "${LAUNCHER}" --mount-ro "${PROJECT}:/workspace/reference" -m "${SECOND_PROJECT}:/workspace/work" \
+    "${LEGACY_LAUNCHER[@]}" --mount-ro "${PROJECT}:/workspace/reference" -m "${SECOND_PROJECT}:/workspace/work" \
     >/dev/null 2>"${SUMMARY}"
 grep -Fxq "${PROJECT}:/workspace/reference:ro" "${CAPTURE}" ||
     fail "read-only mount did not include the engine's ro option"
@@ -243,13 +271,13 @@ grep -Fq 'cd /workspace/reference &&' "${SSH_CAPTURE}" ||
 pass "mixed mounts preserve order, access modes and primary directory"
 
 env HOME="${TEST_DIR}/home" CAPTURE="${CAPTURE}" SSH_CAPTURE="${SSH_CAPTURE}" PATH="${FAKE_BIN}:${PATH}" \
-    "${LAUNCHER}" --mount-ro "${PROJECT}" >/dev/null 2>"${SUMMARY}"
+    "${LEGACY_LAUNCHER[@]}" --mount-ro "${PROJECT}" >/dev/null 2>"${SUMMARY}"
 grep -Fxq "${PROJECT}:${PROJECT}:ro" "${CAPTURE}" ||
     fail "read-only mount did not default to the host path"
 pass "read-only mount defaults to the host path"
 
 env HOME="${TEST_DIR}/home" CAPTURE="${CAPTURE}" SSH_CAPTURE="${SSH_CAPTURE}" PATH="${FAKE_BIN}:${PATH}" \
-    "${LAUNCHER}" -m "${PROJECT}" --mount-ro "${SECOND_PROJECT}:/workspace/reference" \
+    "${LEGACY_LAUNCHER[@]}" -m "${PROJECT}" --mount-ro "${SECOND_PROJECT}:/workspace/reference" \
     >/dev/null 2>"${SUMMARY}"
 grep -Fxq "${SECOND_PROJECT}:/workspace/reference:ro" "${CAPTURE}" ||
     fail "read-only mount after a writable mount lost its mode"
@@ -259,7 +287,7 @@ pass "read-only mount after a writable mount preserves its mode"
 
 mkdir -p "${PROJECT}/nested"
 env HOME="${TEST_DIR}/home" CAPTURE="${CAPTURE}" SSH_CAPTURE="${SSH_CAPTURE}" PATH="${FAKE_BIN}:${PATH}" \
-    "${LAUNCHER}" --mount-ro "${PROJECT}:/workspace" -m "${PROJECT}/nested:/workspace/nested" \
+    "${LEGACY_LAUNCHER[@]}" --mount-ro "${PROJECT}:/workspace" -m "${PROJECT}/nested:/workspace/nested" \
     >/dev/null 2>"${SUMMARY}"
 grep -Fxq "${PROJECT}:/workspace:ro" "${CAPTURE}" ||
     fail "overlapping read-only mount was not passed through"
@@ -268,7 +296,7 @@ grep -Fxq "${PROJECT}/nested:/workspace/nested" "${CAPTURE}" ||
 pass "overlapping mounts are passed to the container engine"
 
 if command -v script >/dev/null 2>&1 && script --version 2>/dev/null | grep -q 'util-linux'; then
-    tty_cmd="$(printf '%q ' "${LAUNCHER}" -m "${PROJECT}")"
+    tty_cmd="$(printf '%q ' "${LEGACY_LAUNCHER[@]}" -m "${PROJECT}")"
     tty_output="$(printf 'x\n' | env HOME="${TEST_DIR}/home" TERM=xterm NO_COLOR= CAPTURE="${CAPTURE}" \
         SSH_CAPTURE="${SSH_CAPTURE}" PATH="${FAKE_BIN}:${PATH}" \
         script -q -e -c "${tty_cmd}" /dev/null)"
@@ -320,7 +348,7 @@ mkdir -p "${TEST_DIR}/home/.hunk/hunk-mcp/security-v1"
 
 env -u XDG_RUNTIME_DIR HOME="${TEST_DIR}/home" HUNK_MCP_PORT=56789 CAPTURE="${CAPTURE}" \
     SSH_CAPTURE="${SSH_CAPTURE}" PATH="${FAKE_BIN}:${PATH}" \
-    "${LAUNCHER}" -m "${PROJECT}" --hunk-agent >/dev/null 2>"${SUMMARY}"
+    "${LEGACY_LAUNCHER[@]}" -m "${PROJECT}" --hunk-agent >/dev/null 2>"${SUMMARY}"
 
 hunk_runtime_line="$(grep -nFx "${TEST_DIR}/home/.hunk/hunk-mcp:/home/copilot/.hunk/hunk-mcp:ro" "${CAPTURE}" | cut -d: -f1)"
 
@@ -344,7 +372,7 @@ rm -f "${SSH_CAPTURE}" "${CAPTURE}"
 
 # Test default mount (no -m given) falls back to the current directory
 (cd "${PROJECT}" && HOME="${TEST_DIR}/home" CAPTURE="${CAPTURE}" SSH_CAPTURE="${SSH_CAPTURE}" PATH="${FAKE_BIN}:${PATH}" \
-    "${LAUNCHER}" >/dev/null)
+    "${LEGACY_LAUNCHER[@]}" >/dev/null)
 physical_project="$(cd -- "${PROJECT}" && pwd -P)"
 grep -nFx "${physical_project}:${PROJECT}" "${CAPTURE}" >/dev/null ||
     fail "no --mount given did not default to the current directory"
@@ -358,7 +386,7 @@ VOLUME_CALLS="${TEST_DIR}/volume-calls"
 for project in "${PROJECT}" "${SECOND_PROJECT}"; do
     env HOME="${TEST_DIR}/home" CAPTURE="${CAPTURE}" SSH_CAPTURE="${SSH_CAPTURE}" \
         ENGINE_CALLS="${VOLUME_CALLS}" PATH="${FAKE_BIN}:${PATH}" \
-        "${LAUNCHER}" --state-volume my-workspace -m "${project}" >/dev/null
+        "${LEGACY_LAUNCHER[@]}" --state-volume my-workspace -m "${project}" >/dev/null
     grep -Fxq "my-workspace:/home/copilot:z" "${CAPTURE}" ||
         fail "explicit state volume was not used for ${project}"
 done
@@ -377,7 +405,7 @@ mkfifo "${SSH_HOLD}"
 env HOME="${TEST_DIR}/home" CAPTURE="${CAPTURE}" SSH_CAPTURE="${SSH_CAPTURE}" \
     FAKE_ENGINE_STATE="${ENGINE_STATE}" ENGINE_CALLS="${ENGINE_CALLS}" \
     SSH_HOLD="${SSH_HOLD}" SSH_READY="${SSH_READY}" PATH="${FAKE_BIN}:${PATH}" \
-    "${LAUNCHER}" --state-volume shared -m "${PROJECT}" >"${TEST_DIR}/first-launch" 2>&1 &
+    "${LEGACY_LAUNCHER[@]}" --state-volume shared -m "${PROJECT}" >"${TEST_DIR}/first-launch" 2>&1 &
 first_pid=$!
 for _ in $(seq 1 200); do
     [ -f "${SSH_READY}" ] && break
@@ -394,11 +422,11 @@ first_name="$(sed -n '2p' "${CAPTURE}")"
 conflict_status=0
 conflict_output="$(env HOME="${TEST_DIR}/home" CAPTURE="${CAPTURE}" SSH_CAPTURE="${SSH_CAPTURE}" \
     FAKE_ENGINE_STATE="${ENGINE_STATE}" ENGINE_CALLS="${ENGINE_CALLS}" PATH="${FAKE_BIN}:${PATH}" \
-    "${LAUNCHER}" --state-volume shared -m "${SECOND_PROJECT}" 2>&1)" || conflict_status=$?
+    "${LEGACY_LAUNCHER[@]}" --state-volume shared -m "${SECOND_PROJECT}" 2>&1)" || conflict_status=$?
 other_status=0
 env HOME="${TEST_DIR}/home" CAPTURE="${CAPTURE}" SSH_CAPTURE="${SSH_CAPTURE}" \
     FAKE_ENGINE_STATE="${ENGINE_STATE}" ENGINE_CALLS="${ENGINE_CALLS}" PATH="${FAKE_BIN}:${PATH}" \
-    "${LAUNCHER}" --state-volume other -m "${PROJECT}" >/dev/null 2>&1 || other_status=$?
+    "${LEGACY_LAUNCHER[@]}" --state-volume other -m "${PROJECT}" >/dev/null 2>&1 || other_status=$?
 first_still_exists=0
 [ -d "${ENGINE_STATE}/${first_name}" ] && first_still_exists=1
 removed_by_competitor=0
@@ -418,14 +446,14 @@ pass "same-volume launches conflict without affecting other containers"
 
 env HOME="${TEST_DIR}/home" CAPTURE="${CAPTURE}" SSH_CAPTURE="${SSH_CAPTURE}" \
     FAKE_ENGINE_STATE="${ENGINE_STATE}" ENGINE_CALLS="${ENGINE_CALLS}" PATH="${FAKE_BIN}:${PATH}" \
-    "${LAUNCHER}" --debug --state-volume retained -m "${PROJECT}" >/dev/null 2>&1
+    "${LEGACY_LAUNCHER[@]}" --debug --state-volume retained -m "${PROJECT}" >/dev/null 2>&1
 retained_name="$(sed -n '2p' "${CAPTURE}")"
 [ -d "${ENGINE_STATE}/${retained_name}" ] || fail "debug container was not retained"
 : > "${ENGINE_CALLS}"
 assert_output_contains "container for state volume retained already exists" \
     env HOME="${TEST_DIR}/home" CAPTURE="${CAPTURE}" SSH_CAPTURE="${SSH_CAPTURE}" \
     FAKE_ENGINE_STATE="${ENGINE_STATE}" ENGINE_CALLS="${ENGINE_CALLS}" PATH="${FAKE_BIN}:${PATH}" \
-    "${LAUNCHER}" --state-volume retained -m "${PROJECT}"
+    "${LEGACY_LAUNCHER[@]}" --state-volume retained -m "${PROJECT}"
 [ -d "${ENGINE_STATE}/${retained_name}" ] || fail "conflict removed retained debug container"
 ! grep -q '^rm ' "${ENGINE_CALLS}" || fail "conflict attempted to remove retained debug container"
 rmdir "${ENGINE_STATE}/${retained_name}"
@@ -435,7 +463,7 @@ pass "retained debug containers reserve their state volume"
 start_status=0
 env HOME="${TEST_DIR}/home" CAPTURE="${CAPTURE}" SSH_CAPTURE="${SSH_CAPTURE}" \
     FAKE_ENGINE_STATE="${ENGINE_STATE}" FAKE_START_FAIL=1 ENGINE_CALLS="${ENGINE_CALLS}" \
-    PATH="${FAKE_BIN}:${PATH}" "${LAUNCHER}" --state-volume broken -m "${PROJECT}" \
+    PATH="${FAKE_BIN}:${PATH}" "${LEGACY_LAUNCHER[@]}" --state-volume broken -m "${PROJECT}" \
     >/dev/null 2>&1 || start_status=$?
 [ "${start_status}" -ne 0 ] || fail "engine start failure was ignored"
 failed_name="$(sed -n '2p' "${CAPTURE}")"
@@ -448,7 +476,7 @@ pass "start failures clean up only the created container"
 debug_start_status=0
 env HOME="${TEST_DIR}/home" CAPTURE="${CAPTURE}" SSH_CAPTURE="${SSH_CAPTURE}" \
     FAKE_ENGINE_STATE="${ENGINE_STATE}" FAKE_START_FAIL=1 ENGINE_CALLS="${ENGINE_CALLS}" \
-    PATH="${FAKE_BIN}:${PATH}" "${LAUNCHER}" --debug --state-volume broken -m "${PROJECT}" \
+    PATH="${FAKE_BIN}:${PATH}" "${LEGACY_LAUNCHER[@]}" --debug --state-volume broken -m "${PROJECT}" \
     >/dev/null 2>&1 || debug_start_status=$?
 failed_name="$(sed -n '2p' "${CAPTURE}")"
 [ "${debug_start_status}" -ne 0 ] || fail "debug mode hid the engine start failure"
@@ -461,7 +489,7 @@ pass "debug mode retains a container that fails to start"
 create_status=0
 env HOME="${TEST_DIR}/home" CAPTURE="${CAPTURE}" SSH_CAPTURE="${SSH_CAPTURE}" \
     FAKE_ENGINE_STATE="${ENGINE_STATE}" FAKE_CREATE_FAIL=1 ENGINE_CALLS="${ENGINE_CALLS}" \
-    PATH="${FAKE_BIN}:${PATH}" "${LAUNCHER}" --state-volume broken -m "${PROJECT}" \
+    PATH="${FAKE_BIN}:${PATH}" "${LEGACY_LAUNCHER[@]}" --state-volume broken -m "${PROJECT}" \
     >/dev/null 2>&1 || create_status=$?
 [ "${create_status}" -ne 0 ] || fail "engine create failure was ignored"
 ! grep -q '^rm ' "${ENGINE_CALLS}" || fail "create failure attempted to remove a container"
@@ -480,7 +508,7 @@ python3 -c "import socket; s = socket.socket(socket.AF_UNIX); s.bind('${TEST_DIR
 
 env HOME="${TEST_DIR}/home" GNUPGHOME="${TEST_DIR}/home/.gnupg" CAPTURE="${CAPTURE}" \
     SSH_CAPTURE="${SSH_CAPTURE}" PATH="${FAKE_BIN}:${PATH}" \
-    "${LAUNCHER}" -m "${PROJECT}" --gpg-agent >/dev/null
+    "${LEGACY_LAUNCHER[@]}" -m "${PROJECT}" --gpg-agent >/dev/null
 
 [ -f "${SSH_CAPTURE}" ] || fail "--gpg-agent did not invoke the real ssh session"
 
@@ -503,7 +531,7 @@ python3 -c "import socket; s = socket.socket(socket.AF_UNIX); s.bind('${TEST_DIR
 
 env HOME="${TEST_DIR}/home" SSH_AUTH_SOCK="${TEST_DIR}/home/.ssh/S.ssh-agent" CAPTURE="${CAPTURE}" \
     SSH_CAPTURE="${SSH_CAPTURE}" PATH="${FAKE_BIN}:${PATH}" \
-    "${LAUNCHER}" -m "${PROJECT}" --ssh-agent >/dev/null
+    "${LEGACY_LAUNCHER[@]}" -m "${PROJECT}" --ssh-agent >/dev/null
 
 [ -f "${SSH_CAPTURE}" ] || fail "--ssh-agent did not invoke the real ssh session"
 
@@ -518,11 +546,63 @@ pass "--ssh-agent mounts known_hosts and forwards the agent socket over ssh"
 
 rm -f "${SSH_CAPTURE}" "${CAPTURE}"
 
+# All host prerequisites now exist: auto mode should enable every integration.
+env -u XDG_RUNTIME_DIR HOME="${TEST_DIR}/home" GNUPGHOME="${TEST_DIR}/home/.gnupg" \
+    SSH_AUTH_SOCK="${TEST_DIR}/home/.ssh/S.ssh-agent" HUNK_MCP_PORT=56789 \
+    CAPTURE="${CAPTURE}" SSH_CAPTURE="${SSH_CAPTURE}" PATH="${FAKE_BIN}:${PATH}" \
+    "${LAUNCHER}" -m "${PROJECT}" --no-auto-install-tools >/dev/null 2>"${AUTO_SUMMARY}"
+grep -Fq "GNUPGHOME=/home/copilot/.jailr-bridge" "${SSH_CAPTURE}" ||
+    fail "available GPG agent was not detected"
+grep -Fq "/home/copilot/.jailr-bridge/S.gpg-agent:${TEST_DIR}/home/.gnupg/S.gpg-agent" "${SSH_CAPTURE}" ||
+    fail "detected GPG agent socket was not forwarded"
+grep -Fq "SSH_AUTH_SOCK=/home/copilot/.jailr-bridge/ssh-agent.sock" "${SSH_CAPTURE}" ||
+    fail "available SSH agent was not detected"
+grep -Fq "/home/copilot/.jailr-bridge/ssh-agent.sock:${TEST_DIR}/home/.ssh/S.ssh-agent" "${SSH_CAPTURE}" ||
+    fail "detected SSH agent socket was not forwarded"
+grep -Fq "HUNK_MCP_HOST=127.0.0.1" "${SSH_CAPTURE}" || fail "available Hunk runtime was not detected"
+grep -Fq "127.0.0.1:56789:127.0.0.1:56789" "${SSH_CAPTURE}" ||
+    fail "detected Hunk broker was not forwarded"
+grep -Fxq "${TEST_DIR}/home/.gnupg/pubring.kbx:/home/copilot/.jailr-bridge/pubring.kbx:ro" "${CAPTURE}" ||
+    fail "detected GPG agent did not mount its public keyring"
+grep -Fxq "${TEST_DIR}/home/.ssh/known_hosts:/etc/ssh/ssh_known_hosts:ro" "${CAPTURE}" ||
+    fail "detected SSH agent did not mount known_hosts"
+grep -Fxq "${TEST_DIR}/home/.hunk/hunk-mcp:/home/copilot/.hunk/hunk-mcp:ro" "${CAPTURE}" ||
+    fail "detected Hunk runtime was not mounted"
+for expected in "✓ enabled  GPG agent" "✓ enabled  SSH agent" "✓ enabled  Hunk" \
+    "- disabled  Auto-install tools"; do
+    grep -Fq -- "${expected}" "${AUTO_SUMMARY}" ||
+        fail "auto-detection summary did not show: ${expected}"
+done
+pass "available GPG, SSH and Hunk integrations are enabled automatically"
+
+rm -f "${SSH_CAPTURE}" "${CAPTURE}"
+env -u XDG_RUNTIME_DIR HOME="${TEST_DIR}/home" GNUPGHOME="${TEST_DIR}/home/.gnupg" \
+    SSH_AUTH_SOCK="${TEST_DIR}/home/.ssh/S.ssh-agent" HUNK_MCP_PORT=56789 \
+    CAPTURE="${CAPTURE}" SSH_CAPTURE="${SSH_CAPTURE}" PATH="${FAKE_BIN}:${PATH}" \
+    "${LAUNCHER}" -m "${PROJECT}" --no-gpg-agent --no-ssh-agent --no-hunk-agent \
+    --no-auto-install-tools >/dev/null 2>"${AUTO_SUMMARY}"
+! grep -Fq "GNUPGHOME=" "${SSH_CAPTURE}" || fail "--no-gpg-agent did not disable a detected agent"
+! grep -Fq "SSH_AUTH_SOCK=" "${SSH_CAPTURE}" || fail "--no-ssh-agent did not disable a detected agent"
+! grep -Fq "HUNK_MCP_HOST=" "${SSH_CAPTURE}" || fail "--no-hunk-agent did not disable a detected runtime"
+! grep -Fq "S.gpg-agent:" "${SSH_CAPTURE}" || fail "--no-gpg-agent left a socket forward behind"
+! grep -Fq "ssh-agent.sock:" "${SSH_CAPTURE}" || fail "--no-ssh-agent left a socket forward behind"
+! grep -Fq "127.0.0.1:56789:127.0.0.1:56789" "${SSH_CAPTURE}" ||
+    fail "--no-hunk-agent left a broker tunnel behind"
+! grep -Fq "${TEST_DIR}/home/.gnupg/pubring.kbx:" "${CAPTURE}" ||
+    fail "--no-gpg-agent left a keyring mount behind"
+! grep -Fq "${TEST_DIR}/home/.ssh/known_hosts:" "${CAPTURE}" ||
+    fail "--no-ssh-agent left a known_hosts mount behind"
+! grep -Fq "${TEST_DIR}/home/.hunk/hunk-mcp:" "${CAPTURE}" ||
+    fail "--no-hunk-agent left a runtime mount behind"
+pass "opt-out flags disable detected integrations and their mounts"
+
+rm -f "${SSH_CAPTURE}" "${CAPTURE}"
+
 # Test that the host's TERM_PROGRAM/TERM_PROGRAM_VERSION are forwarded, so
 # Copilot CLI's hyperlink detection still recognizes the host terminal.
 env HOME="${TEST_DIR}/home" CAPTURE="${CAPTURE}" SSH_CAPTURE="${SSH_CAPTURE}" \
     PATH="${FAKE_BIN}:${PATH}" TERM_PROGRAM="ghostty" TERM_PROGRAM_VERSION="1.2.3" \
-    "${LAUNCHER}" -m "${PROJECT}" >/dev/null
+    "${LEGACY_LAUNCHER[@]}" -m "${PROJECT}" >/dev/null
 
 grep -Fq "TERM_PROGRAM=ghostty" "${SSH_CAPTURE}" || fail "TERM_PROGRAM was not forwarded over ssh"
 grep -Fq "TERM_PROGRAM_VERSION=1.2.3" "${SSH_CAPTURE}" || fail "TERM_PROGRAM_VERSION was not forwarded over ssh"
@@ -592,7 +672,7 @@ fi
 
 rm -f "${SSH_CALLS}"
 printf 'y\n' | env HOME="${TEST_DIR}/home" CAPTURE="${CAPTURE}" SSH_CALLS="${SSH_CALLS}" \
-    PATH="${FAKE_BIN}:${PATH}" "${LAUNCHER}" -m "${PROJECT}" >/dev/null
+    PATH="${FAKE_BIN}:${PATH}" "${LEGACY_LAUNCHER[@]}" -m "${PROJECT}" >/dev/null
 
 grep -Fq "asdf-provision check" "${SSH_CALLS}" || fail ".tool-versions present did not trigger a pending-tools check"
 grep -Fq "asdf-provision install" "${SSH_CALLS}" || fail "answering 'y' did not trigger asdf install"
@@ -600,7 +680,7 @@ pass ".tool-versions prompt checks pending tools and installs them on 'y'"
 
 rm -f "${SSH_CALLS}"
 printf 'n\n' | env HOME="${TEST_DIR}/home" CAPTURE="${CAPTURE}" SSH_CALLS="${SSH_CALLS}" \
-    PATH="${FAKE_BIN}:${PATH}" "${LAUNCHER}" -m "${PROJECT}" >/dev/null
+    PATH="${FAKE_BIN}:${PATH}" "${LEGACY_LAUNCHER[@]}" -m "${PROJECT}" >/dev/null
 
 grep -Fq "asdf-provision check" "${SSH_CALLS}" || fail ".tool-versions present did not trigger a pending-tools check"
 ! grep -Fq "asdf-provision install" "${SSH_CALLS}" || fail "answering 'n' should not trigger asdf install"
@@ -610,13 +690,33 @@ rm -f "${SSH_CALLS}"
 
 # --auto-install-tools skips the prompt and installs without stdin input
 auto_install_output="$(env HOME="${TEST_DIR}/home" CAPTURE="${CAPTURE}" SSH_CALLS="${SSH_CALLS}" \
-    PATH="${FAKE_BIN}:${PATH}" "${LAUNCHER}" -m "${PROJECT}" --auto-install-tools </dev/null 2>&1 >/dev/null)"
+    PATH="${FAKE_BIN}:${PATH}" "${LEGACY_LAUNCHER[@]}" -m "${PROJECT}" --auto-install-tools </dev/null 2>&1 >/dev/null)"
 
 grep -Fq "asdf-provision check" "${SSH_CALLS}" || fail "--auto-install-tools did not trigger a pending-tools check"
 grep -Fq "asdf-provision install" "${SSH_CALLS}" || fail "--auto-install-tools did not install without prompting"
-printf '%s\n' "${auto_install_output}" | grep -Fq "installing without prompting" ||
+printf '%s\n' "${auto_install_output}" | grep -Fq "installing missing tools without prompting" ||
     fail "--auto-install-tools did not report that it is installing automatically"
 pass "--auto-install-tools installs pending tools without prompting"
+
+rm -f "${SSH_CALLS}"
+default_auto_output="$(env HOME="${TEST_DIR}/home" CAPTURE="${CAPTURE}" SSH_CALLS="${SSH_CALLS}" \
+    PATH="${FAKE_BIN}:${PATH}" "${LAUNCHER}" --no-gpg-agent --no-ssh-agent --no-hunk-agent \
+    -m "${PROJECT}" </dev/null 2>&1 >/dev/null)"
+grep -Fq "asdf-provision install" "${SSH_CALLS}" ||
+    fail "default tool provisioning did not install without stdin input"
+printf '%s\n' "${default_auto_output}" | grep -Fq "disable with --no-auto-install-tools" ||
+    fail "default tool provisioning did not explain how to opt out"
+pass "pending tools install automatically by default"
+
+rm -f "${SSH_CALLS}"
+env HOME="${TEST_DIR}/home" CAPTURE="${CAPTURE}" SSH_CALLS="${SSH_CALLS}" \
+    PATH="${FAKE_BIN}:${PATH}" "${LAUNCHER}" --no-gpg-agent --no-ssh-agent --no-hunk-agent \
+    --no-auto-install-tools -m "${PROJECT}" </dev/null >/dev/null 2>&1
+grep -Fq "asdf-provision check" "${SSH_CALLS}" ||
+    fail "--no-auto-install-tools skipped the pending-tools check"
+! grep -Fq "asdf-provision install" "${SSH_CALLS}" ||
+    fail "--no-auto-install-tools installed tools without input"
+pass "--no-auto-install-tools restores prompting and skips non-interactive installs"
 
 REFERENCE_PROJECT="${TEST_DIR}/reference project"
 EMPTY_PROJECT="${TEST_DIR}/empty-project"
@@ -629,7 +729,7 @@ multi_mounts=(
 )
 : > "${SSH_CALLS}"
 multi_output="$(printf 'y\n' | env HOME="${TEST_DIR}/home" CAPTURE="${CAPTURE}" SSH_CALLS="${SSH_CALLS}" \
-    FAKE_ASDF_MULTI=1 PATH="${FAKE_BIN}:${PATH}" "${LAUNCHER}" "${multi_mounts[@]}" 2>&1)"
+    FAKE_ASDF_MULTI=1 PATH="${FAKE_BIN}:${PATH}" "${LEGACY_LAUNCHER[@]}" "${multi_mounts[@]}" 2>&1)"
 for project_path in /workspace/api /workspace/web '/workspace/reference\ docs' /workspace/empty; do
     grep -Fq "asdf-provision check-plan ${project_path}" "${SSH_CALLS}" ||
         fail "multi-project check skipped ${project_path}"
@@ -654,7 +754,7 @@ pass "one confirmation installs missing tools across writable and read-only moun
 
 : > "${SSH_CALLS}"
 printf 'n\n' | env HOME="${TEST_DIR}/home" CAPTURE="${CAPTURE}" SSH_CALLS="${SSH_CALLS}" \
-    FAKE_ASDF_MULTI=1 PATH="${FAKE_BIN}:${PATH}" "${LAUNCHER}" "${multi_mounts[@]}" >/dev/null 2>&1
+    FAKE_ASDF_MULTI=1 PATH="${FAKE_BIN}:${PATH}" "${LEGACY_LAUNCHER[@]}" "${multi_mounts[@]}" >/dev/null 2>&1
 ! grep -Fq "asdf-provision install" "${SSH_CALLS}" ||
     fail "declining multi-project provisioning installed tools"
 pass "declining multi-project provisioning skips all installs"
@@ -662,15 +762,15 @@ pass "declining multi-project provisioning skips all installs"
 : > "${SSH_CALLS}"
 env HOME="${TEST_DIR}/home" CAPTURE="${CAPTURE}" SSH_CALLS="${SSH_CALLS}" \
     FAKE_ASDF_MULTI=1 PATH="${FAKE_BIN}:${PATH}" \
-    "${LAUNCHER}" "${multi_mounts[@]}" </dev/null >/dev/null 2>&1
+    "${LEGACY_LAUNCHER[@]}" "${multi_mounts[@]}" </dev/null >/dev/null 2>&1
 ! grep -Fq "asdf-provision install" "${SSH_CALLS}" ||
-    fail "non-interactive provisioning installed tools without opt-in"
-pass "non-interactive multi-project provisioning requires opt-in"
+    fail "non-interactive provisioning installed tools while auto-install was disabled"
+pass "non-interactive multi-project provisioning skips installs when opted out"
 
 : > "${SSH_CALLS}"
 env HOME="${TEST_DIR}/home" CAPTURE="${CAPTURE}" SSH_CALLS="${SSH_CALLS}" \
     FAKE_ASDF_MULTI=1 PATH="${FAKE_BIN}:${PATH}" \
-    "${LAUNCHER}" "${multi_mounts[@]}" --auto-install-tools </dev/null >/dev/null 2>&1
+    "${LEGACY_LAUNCHER[@]}" "${multi_mounts[@]}" --auto-install-tools </dev/null >/dev/null 2>&1
 for project_path in /workspace/api /workspace/web '/workspace/reference\ docs'; do
     grep -Fq "asdf-provision install ${project_path}" "${SSH_CALLS}" ||
         fail "automatic provisioning skipped ${project_path}"
@@ -680,7 +780,7 @@ pass "--auto-install-tools covers every mounted project"
 : > "${SSH_CALLS}"
 empty_output="$(env HOME="${TEST_DIR}/home" CAPTURE="${CAPTURE}" SSH_CALLS="${SSH_CALLS}" \
     FAKE_ASDF_EMPTY=1 PATH="${FAKE_BIN}:${PATH}" \
-    "${LAUNCHER}" "${multi_mounts[@]}" </dev/null 2>&1)"
+    "${LEGACY_LAUNCHER[@]}" "${multi_mounts[@]}" </dev/null 2>&1)"
 ! printf '%s\n' "${empty_output}" | grep -Fq "missing tools in" ||
     fail "empty tool checks reported missing tools"
 ! grep -Fq "asdf-provision install" "${SSH_CALLS}" ||
@@ -691,7 +791,7 @@ pass "projects without missing tools do not trigger provisioning"
 assert_output_contains 'could not check tool versions in /workspace/reference\ docs' \
     env HOME="${TEST_DIR}/home" CAPTURE="${CAPTURE}" SSH_CALLS="${SSH_CALLS}" \
     FAKE_ASDF_MULTI=1 FAKE_CHECK_FAIL=1 PATH="${FAKE_BIN}:${PATH}" \
-    "${LAUNCHER}" "${multi_mounts[@]}" --auto-install-tools
+    "${LEGACY_LAUNCHER[@]}" "${multi_mounts[@]}" --auto-install-tools
 ! grep -Fq "asdf-provision install" "${SSH_CALLS}" ||
     fail "failed tool check triggered partial installation"
 pass "tool check failures stop before installing anything"
@@ -700,7 +800,7 @@ pass "tool check failures stop before installing anything"
 assert_output_contains "ensure the container image is up to date" \
     env HOME="${TEST_DIR}/home" CAPTURE="${CAPTURE}" SSH_CALLS="${SSH_CALLS}" \
     FAKE_OLD_HELPER=1 PATH="${FAKE_BIN}:${PATH}" \
-    "${LAUNCHER}" "${multi_mounts[@]}" --auto-install-tools
+    "${LEGACY_LAUNCHER[@]}" "${multi_mounts[@]}" --auto-install-tools
 ! grep -Fq "asdf-provision install" "${SSH_CALLS}" ||
     fail "older helper triggered unsafe broad installation"
 pass "older container images cannot trigger broad installation"
@@ -919,7 +1019,7 @@ chmod 755 "${FAKE_BIN}/ssh"
 ENGINE_CALLS="${TEST_DIR}/engine-calls"
 readiness_output="$(HOME="${TEST_DIR}/home" CAPTURE="${CAPTURE}" ENGINE_CALLS="${ENGINE_CALLS}" \
     JAILR_POLL_ATTEMPTS=2 PATH="${FAKE_BIN}:${PATH}" \
-    "${LAUNCHER}" -m "${PROJECT}" 2>&1)" && fail "expected launcher to fail when ssh never becomes ready"
+    "${LEGACY_LAUNCHER[@]}" -m "${PROJECT}" 2>&1)" && fail "expected launcher to fail when ssh never becomes ready"
 printf '%s\n' "${readiness_output}" | grep -Fq "timed out waiting for container's sshd to become ready" ||
     fail "readiness timeout did not report the expected message"
 printf '%s\n' "${readiness_output}" | grep -Fq "Permission denied (publickey)." ||
@@ -937,7 +1037,7 @@ pass "normal startup failure prints container logs before cleanup"
 debug_status=0
 debug_output="$(HOME="${TEST_DIR}/home" CAPTURE="${CAPTURE}" ENGINE_CALLS="${ENGINE_CALLS}" \
     JAILR_POLL_ATTEMPTS=2 PATH="${FAKE_BIN}:${PATH}" \
-    "${LAUNCHER}" --debug -m "${PROJECT}" 2>&1)" || debug_status=$?
+    "${LEGACY_LAUNCHER[@]}" --debug -m "${PROJECT}" 2>&1)" || debug_status=$?
 [ "${debug_status}" -ne 0 ] || fail "debug mode hid the SSH startup failure"
 grep -Fxq "JAILR_DEBUG=1" "${CAPTURE}" ||
     fail "debug mode did not enable entrypoint diagnostics"
@@ -955,7 +1055,7 @@ pass "debug mode streams logs and retains the failed container with inspection c
 printf '%s\n' '#!/usr/bin/env bash' 'exit 0' > "${FAKE_BIN}/ssh"
 : > "${ENGINE_CALLS}"
 env HOME="${TEST_DIR}/home" CAPTURE="${CAPTURE}" ENGINE_CALLS="${ENGINE_CALLS}" \
-    PATH="${FAKE_BIN}:${PATH}" "${LAUNCHER}" --debug -m "${PROJECT}" >/dev/null 2>&1
+    PATH="${FAKE_BIN}:${PATH}" "${LEGACY_LAUNCHER[@]}" --debug -m "${PROJECT}" >/dev/null 2>&1
 ! grep -q '^rm ' "${ENGINE_CALLS}" || fail "debug mode removed the container after a successful session"
 pass "debug mode also retains the container after a successful session"
 
@@ -985,7 +1085,7 @@ env -u JAILR_ENV_FILE -u GH_TOKEN -u GITHUB_TOKEN -u OPENAI_API_KEY \
     -u ANTHROPIC_API_KEY -u GOOGLE_API_KEY \
     HOME="${TEST_DIR}/home" XDG_CONFIG_HOME="${TEST_DIR}/home/.config" \
     MISTRAL_API_KEY=process-mistral CAPTURE="${CAPTURE}" SSH_CAPTURE="${SSH_CAPTURE}" \
-    PATH="${FAKE_BIN}:${PATH}" "${LAUNCHER}" -m "${PROJECT}" \
+    PATH="${FAKE_BIN}:${PATH}" "${LEGACY_LAUNCHER[@]}" -m "${PROJECT}" \
     > "${TEST_DIR}/env-file-output" 2>&1
 
 grep -Fq 'export MISTRAL_API_KEY=process-mistral' "${SSH_CAPTURE}" ||
@@ -1009,26 +1109,26 @@ pass "env file loads defaults with environment precedence and an allowlist"
 printf '%s\n' 'MISTRAL_API_KEY=custom-file' > "${TEST_DIR}/custom.env"
 env -u MISTRAL_API_KEY HOME="${TEST_DIR}/home" \
     JAILR_ENV_FILE="${TEST_DIR}/custom.env" CAPTURE="${CAPTURE}" SSH_CAPTURE="${SSH_CAPTURE}" \
-    PATH="${FAKE_BIN}:${PATH}" "${LAUNCHER}" -m "${PROJECT}" >/dev/null 2>&1
+    PATH="${FAKE_BIN}:${PATH}" "${LEGACY_LAUNCHER[@]}" -m "${PROJECT}" >/dev/null 2>&1
 grep -Fq 'export MISTRAL_API_KEY=custom-file' "${SSH_CAPTURE}" ||
     fail "JAILR_ENV_FILE override was not loaded"
 pass "JAILR_ENV_FILE selects an alternate env file"
 
 assert_output_contains "env file not found or not a regular file: ${TEST_DIR}/missing.env" \
     env HOME="${TEST_DIR}/home" JAILR_ENV_FILE="${TEST_DIR}/missing.env" \
-    PATH="${FAKE_BIN}:${PATH}" "${LAUNCHER}" -m "${PROJECT}"
+    PATH="${FAKE_BIN}:${PATH}" "${LEGACY_LAUNCHER[@]}" -m "${PROJECT}"
 pass "an explicitly missing env file is rejected"
 
 printf '%s\n' 'NOT A VALID LINE' > "${TEST_DIR}/invalid.env"
 assert_output_contains "invalid env entry in ${TEST_DIR}/invalid.env:1" \
     env HOME="${TEST_DIR}/home" JAILR_ENV_FILE="${TEST_DIR}/invalid.env" \
-    PATH="${FAKE_BIN}:${PATH}" "${LAUNCHER}" -m "${PROJECT}"
+    PATH="${FAKE_BIN}:${PATH}" "${LEGACY_LAUNCHER[@]}" -m "${PROJECT}"
 pass "malformed env entries report the file and line"
 
 printf '%s\n' 'MISTRAL_API_KEY=one' 'MISTRAL_API_KEY=two' > "${TEST_DIR}/duplicate.env"
 assert_output_contains "duplicate MISTRAL_API_KEY in ${TEST_DIR}/duplicate.env:2" \
     env HOME="${TEST_DIR}/home" JAILR_ENV_FILE="${TEST_DIR}/duplicate.env" \
-    PATH="${FAKE_BIN}:${PATH}" "${LAUNCHER}" -m "${PROJECT}"
+    PATH="${FAKE_BIN}:${PATH}" "${LEGACY_LAUNCHER[@]}" -m "${PROJECT}"
 pass "duplicate env keys are rejected"
 
 echo "All shell tests passed."
